@@ -9,7 +9,15 @@
 //
 // Leave it as null to run in "this device only" mode.
 // ─────────────────────────────────────────────────────────────────────────────
-window.FIREBASE_CONFIG = null;
+window.FIREBASE_CONFIG = {
+  apiKey: "AIzaSyCoaPt4NOiTokDUBVse8LfPkNssoekL65c",
+  authDomain: "travel-money-tracker-ec64d.firebaseapp.com",
+  projectId: "travel-money-tracker-ec64d",
+  storageBucket: "travel-money-tracker-ec64d.firebasestorage.app",
+  messagingSenderId: "433938183213",
+  appId: "1:433938183213:web:2e5f75f1b99ac7901734a4",
+  measurementId: "G-KBNM4DSWM4"
+};
 
 /* Example — replace null above with something like this:
 window.FIREBASE_CONFIG = {
