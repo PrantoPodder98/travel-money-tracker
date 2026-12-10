@@ -37,7 +37,7 @@ label{display:block;font-size:13px;color:var(--muted);margin:12px 0 6px}
 input[type=text],input[type=number],input[type=date],select{width:100%;padding:12px 14px;border-radius:12px;
   border:1px solid var(--line);background:var(--card2);outline:none;font-size:16px}
 input:focus,select:focus{border-color:var(--accent)}
-.row{display:flex;gap:10px;align-items:center} .row>*{flex:1}
+.row{display:flex;gap:10px;align-items:center} .row>*{flex:1} .row>.icon-btn,.row>.avatar{flex:none}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:12px 16px;border-radius:12px;
   border:1px solid var(--line);background:var(--card2);cursor:pointer;font-weight:600;text-decoration:none}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-text)}
@@ -125,6 +125,7 @@ tr.settled td:first-child b{opacity:.6}
   <div class="bar">
     <button class="icon-btn" id="tripsBtn" title="All tours" aria-label="All tours">🧳</button>
     <h1 id="title">Travel Money Tracker</h1>
+    <button class="icon-btn hide" id="shareBtn" title="Share tour" aria-label="Share tour">🔗</button>
     <button class="icon-btn" id="themeBtn" title="Toggle theme" aria-label="Toggle theme">🌙</button>
   </div>
 </header>
@@ -143,19 +144,26 @@ tr.settled td:first-child b{opacity:.6}
 <div class="toast" id="toast"></div>
 <input type="file" id="importFile" accept="application/json,.json" class="hide">
 
+<script src="firebase-config.js"></script>
 <script>
-/* ---------- storage (JSON) ---------- */
+/* ---------- storage ---------- */
 const KEY = 'travel-money-tracker:v1';
 const COLORS = ['#2563eb','#db2777','#059669','#d97706','#7c3aed','#0891b2','#dc2626','#65a30d','#9333ea','#ea580c'];
+const FIREBASE_VERSION = '10.12.2';
 let state = { version: 1, activeTripId: null, trips: [] };
 let view = 'home';
+let cloud = null;            // { db, fs } when Firebase is connected
+let syncState = 'local';
+const unsubs = {};
 
 function loadLocal(){ try{ const s = JSON.parse(localStorage.getItem(KEY)); if(s && Array.isArray(s.trips)) return s; }catch(e){} return null; }
 function save(){ try{ localStorage.setItem(KEY, JSON.stringify(state)); }catch(e){ toast('Could not save in this browser'); } }
 const uid = () => Math.random().toString(36).slice(2,8) + Date.now().toString(36).slice(-4);
+const longId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2,'0')).join('');
 const trip = () => state.trips.find(t => t.id === state.activeTripId);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $ = s => document.querySelector(s);
+const hasConfig = () => !!(window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.projectId);
 
 /* ---------- money helpers (all maths in pence/cents) ---------- */
 const toC = v => Math.round((parseFloat(v) || 0) * 100);
@@ -165,7 +173,7 @@ const color = (t, id) => COLORS[Math.max(0, t.people.findIndex(p => p.id === id)
 const initials = n => n.trim().split(/\s+/).map(w => w[0]).join('').slice(0,2).toUpperCase() || '?';
 
 function shares(tx){
-  const ids = tx.splitAmong.length ? tx.splitAmong : [];
+  const ids = tx.splitAmong || [];
   const out = {}; if(!ids.length) return out;
   const base = Math.floor(tx.amount / ids.length); let rem = tx.amount - base * ids.length;
   ids.forEach(id => { out[id] = base + (rem > 0 ? 1 : 0); rem--; });
@@ -177,7 +185,7 @@ function calc(t){
   // paid/share = only transactions NOT already settled (for settle up)
   const r = {}; t.people.forEach(p => r[p.id] = { paid:0, share:0, allPaid:0, allShare:0, sent:0, recv:0 });
   let total = 0, settledTotal = 0, settledCount = 0;
-  t.transactions.forEach(tx => {
+  (t.transactions || []).forEach(tx => {
     total += tx.amount;
     const sh = shares(tx);
     if(r[tx.paidBy]) r[tx.paidBy].allPaid += tx.amount;
@@ -205,6 +213,107 @@ function suggest(r){
   return out;
 }
 
+/* ---------- cloud sync (Firebase Firestore) ---------- */
+const SYNC = { local:'📱 This device only', loading:'⏳ Connecting…', ok:'☁️ Synced', saving:'⏳ Saving…', error:'⚠️ Not synced' };
+const syncLabel = t => t.cloud ? SYNC[syncState === 'local' ? 'loading' : syncState] : SYNC.local;
+function setSync(s){ syncState = s; const el = $('#sync'), t = trip(); if(el && t) el.textContent = syncLabel(t); }
+
+async function initCloud(){
+  try{
+    const app = await import(`https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/firebase-app.js`);
+    const fs = await import(`https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/firebase-firestore.js`);
+    cloud = { fs, db: fs.getFirestore(app.initializeApp(window.FIREBASE_CONFIG)) };
+  }catch(e){ console.error('Firebase failed to load', e); cloud = null; }
+}
+const tripRef = id => cloud.fs.doc(cloud.db, 'trips', id);
+const clean = t => JSON.parse(JSON.stringify(t));
+const shareLink = t => location.origin + location.pathname + '?trip=' + encodeURIComponent(t.id);
+
+function migrateId(t){
+  if(t.id.length >= 20) return;               // short demo/old ids become unguessable before upload
+  const old = t.id; t.id = longId();
+  if(state.activeTripId === old) state.activeTripId = t.id;
+}
+
+async function uploadTrip(t){
+  t.cloud = true; save(); setSync('saving');
+  try{ await cloud.fs.setDoc(tripRef(t.id), clean(t)); subscribe(t.id); setSync('ok'); }
+  catch(e){ console.error(e); t.cloud = false; save(); setSync('error'); toast('Could not save to the cloud'); softRender(); }
+}
+
+function subscribe(id){
+  if(!cloud || unsubs[id]) return;
+  unsubs[id] = cloud.fs.onSnapshot(tripRef(id), snap => {
+    const i = state.trips.findIndex(x => x.id === id);
+    if(!snap.exists()){
+      if(i >= 0 && !snap.metadata.fromCache){
+        const name = state.trips[i].name;
+        state.trips.splice(i, 1);
+        if(state.activeTripId === id) state.activeTripId = state.trips[0]?.id || null;
+        save(); softRender(); toast(`"${name}" was deleted`);
+      }
+      unsub(id); return;
+    }
+    if(snap.metadata.hasPendingWrites) return;
+    const data = { ...snap.data(), id, cloud: true };
+    if(i >= 0) state.trips[i] = data; else state.trips.push(data);
+    save(); setSync('ok'); softRender();
+  }, err => { console.error(err); setSync('error'); });
+}
+function unsub(id){ if(unsubs[id]){ unsubs[id](); delete unsubs[id]; } }
+
+async function syncAll(){
+  if(!cloud) return;
+  for(const id in unsubs) if(!state.trips.some(t => t.id === id)) unsub(id);
+  for(const t of [...state.trips]){
+    if(t.cloud) subscribe(t.id);
+    else { migrateId(t); await uploadTrip(t); }
+  }
+  save();
+}
+
+// Apply a change locally right away, then apply the same change to the latest cloud copy.
+async function mutate(fn, msg){
+  const t = trip(); if(!t) return;
+  fn(t); t.updatedAt = new Date().toISOString(); save(); render(); if(msg) toast(msg);
+  if(!cloud || !t.cloud) return;
+  setSync('saving');
+  try{
+    await cloud.fs.runTransaction(cloud.db, async tr => {
+      const snap = await tr.get(tripRef(t.id));
+      if(!snap.exists()) throw new Error('This tour no longer exists');
+      const remote = snap.data(); fn(remote); remote.updatedAt = t.updatedAt;
+      tr.set(tripRef(t.id), clean(remote));
+    });
+    setSync('ok');
+  }catch(e){ console.error(e); setSync('error'); toast('Could not sync. Check your internet.'); }
+}
+
+async function joinFromUrl(){
+  const id = new URLSearchParams(location.search).get('trip'); if(!id) return;
+  history.replaceState(null, '', location.pathname);
+  if(!cloud) return toast('Cloud sync is not set up on this site');
+  try{
+    const snap = await cloud.fs.getDoc(tripRef(id));
+    if(!snap.exists()) return toast('That tour was not found');
+    const d = { ...snap.data(), id, cloud: true }, i = state.trips.findIndex(t => t.id === id);
+    if(i >= 0) state.trips[i] = d; else state.trips.push(d);
+    state.activeTripId = id; save(); subscribe(id); go('expenses'); toast(`Joined "${d.name}" 🎉`);
+  }catch(e){ console.error(e); toast('Could not open that tour'); }
+}
+
+async function shareTrip(){
+  const t = trip(); if(!t) return;
+  if(!t.cloud) return toast('Cloud sync is not set up yet (see README)');
+  const url = shareLink(t);
+  if(navigator.share){
+    try{ await navigator.share({ title: t.name, text: `Join "${t.name}" on Travel Money Tracker`, url }); return; }
+    catch(e){ if(e.name === 'AbortError') return; }
+  }
+  try{ await navigator.clipboard.writeText(url); toast('Link copied ✓'); }
+  catch(e){ prompt('Copy this link and send it to your friends:', url); }
+}
+
 /* ---------- theme ---------- */
 function applyTheme(th){
   document.documentElement.dataset.theme = th;
@@ -214,15 +323,18 @@ function applyTheme(th){
 $('#themeBtn').onclick = () => { const th = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; localStorage.setItem(KEY+':theme', th); applyTheme(th); };
 
 /* ---------- UI helpers ---------- */
-let toastT; function toast(m){ const el = $('#toast'); el.textContent = m; el.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 1800); }
+let toastT; function toast(m){ const el = $('#toast'); el.textContent = m; el.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 2200); }
 function openSheet(html){ $('#sheet').innerHTML = '<div class="grip"></div>' + html; $('#sheetBg').classList.add('open'); }
 function closeSheet(){ $('#sheetBg').classList.remove('open'); }
 $('#sheetBg').addEventListener('click', e => { if(e.target.id === 'sheetBg') closeSheet(); });
 const avatar = (t, id, size = 38) => `<div class="avatar" style="background:${color(t,id)};width:${size}px;height:${size}px;font-size:${size*.38}px">${esc(initials(person(t,id).name))}</div>`;
+// Re-render after a live update, but don't wipe a form the user is typing in.
+function softRender(){ const a = document.activeElement; if(a && a.closest && a.closest('#app') && /INPUT|SELECT/.test(a.tagName)) return; render(); }
 
 function go(v){ view = v; render(); window.scrollTo(0,0); }
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => go(b.dataset.view));
 $('#tripsBtn').onclick = () => go('home');
+$('#shareBtn').onclick = shareTrip;
 $('#fab').onclick = () => txSheet();
 
 /* ---------- render ---------- */
@@ -233,8 +345,9 @@ function render(){
   const inTrip = ['expenses','settle','trip'].includes(view);
   $('#tabs').classList.toggle('hide', !inTrip);
   $('#fab').classList.toggle('hide', view !== 'expenses');
+  $('#shareBtn').classList.toggle('hide', !(inTrip && t.cloud));
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.view === view));
-  $('#title').innerHTML = inTrip ? `${esc(t.name)}<small>📍 ${esc(t.place || '—')} · ${t.people.length} people</small>` : 'Travel Money Tracker';
+  $('#title').innerHTML = inTrip ? `${esc(t.name)}<small>📍 ${esc(t.place || '—')} · ${t.people.length} people · <span id="sync">${syncLabel(t)}</span></small>` : 'Travel Money Tracker';
   ({ home: renderHome, new: renderNew, expenses: renderExpenses, settle: renderSettle, trip: renderTrip })[view]();
 }
 
@@ -244,10 +357,11 @@ function renderHome(){
       ${state.trips.map(t => { const { total } = calc(t); return `
         <div class="trip-item ${t.id === state.activeTripId ? 'active' : ''}" data-open="${t.id}">
           <div style="font-size:26px">🗺️</div>
-          <div class="t"><b>${esc(t.name)}</b><span class="muted small">📍 ${esc(t.place || '—')} · ${t.people.length} people · ${t.transactions.length} transactions</span></div>
+          <div class="t"><b>${esc(t.name)}</b><span class="muted small">📍 ${esc(t.place || '—')} · ${t.people.length} people · ${t.transactions.length} transactions${t.cloud ? ' · ☁️' : ''}</span></div>
           <b>${fmt(total, t)}</b>
         </div>`; }).join('')}
       <button class="btn primary block" id="newTrip" style="margin-top:8px">＋ New tour</button>
+      ${cloud ? '<p class="muted small" style="margin:12px 0 0">Got a link from a friend? Just open it and the tour will appear here.</p>' : ''}
     </div>
     ${dataCard()}`;
   document.querySelectorAll('[data-open]').forEach(el => el.onclick = () => { state.activeTripId = el.dataset.open; save(); go('expenses'); });
@@ -287,16 +401,18 @@ function renderNew(){
     const name = $('#tName').value.trim();
     const names = [...document.querySelectorAll('#names input')].map((i, k) => i.value.trim() || `Person ${k+1}`);
     if(!name){ toast('Please enter a tour name'); $('#tName').focus(); return; }
-    const t = { id: uid(), name, place: $('#tPlace').value.trim(), currency: $('#tCur').value,
-      people: names.map(n => ({ id: uid(), name: n })), transactions: [], settlements: [], createdAt: new Date().toISOString() };
+    const t = { id: longId(), name, place: $('#tPlace').value.trim(), currency: $('#tCur').value,
+      people: names.map(n => ({ id: uid(), name: n })), transactions: [], settlements: [],
+      createdAt: new Date().toISOString(), cloud: false };
     state.trips.push(t); state.activeTripId = t.id; save(); go('expenses'); toast('Tour created 🎉');
+    if(cloud) uploadTrip(t).then(() => softRender());
   };
   if(!state.trips.length) bindDataCard();
 }
 
 function renderExpenses(){
   const t = trip(), { r, total } = calc(t), n = t.people.length;
-  const txs = [...t.transactions].sort((a,b) => (b.date || '').localeCompare(a.date || '') || b.createdAt.localeCompare(a.createdAt));
+  const txs = [...t.transactions].sort((a,b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
   $('#app').innerHTML = `
     <div class="stats">
       <div class="stat"><span class="muted small">Total spent</span><b>${fmt(total)}</b></div>
@@ -361,7 +477,10 @@ function txSheet(id){
   $('#xAmt').oninput = preview; preview();
   if(!tx) setTimeout(() => $('#xTitle').focus(), 150);
   if($('#xCancel')) $('#xCancel').onclick = closeSheet;
-  if($('#xDel')) $('#xDel').onclick = () => { if(confirm('Delete this transaction?')){ t.transactions = t.transactions.filter(x => x.id !== id); save(); closeSheet(); render(); toast('Deleted'); } };
+  if($('#xDel')) $('#xDel').onclick = () => {
+    if(!confirm('Delete this transaction?')) return;
+    closeSheet(); mutate(T => { T.transactions = T.transactions.filter(x => x.id !== id); }, 'Deleted');
+  };
   $('#xSave').onclick = () => {
     const title = $('#xTitle').value.trim(), amount = toC($('#xAmt').value);
     const splitAmong = [...document.querySelectorAll('#xSplit input:checked')].map(i => i.value);
@@ -369,8 +488,9 @@ function txSheet(id){
     if(amount <= 0) return toast('Enter an amount');
     if(!splitAmong.length) return toast('Pick at least one person to split with');
     const data = { title, amount, paidBy: $('#xPayer').value, date: $('#xDate').value, splitAmong, settled: $('#xSettled').checked };
-    if(tx) Object.assign(tx, data); else t.transactions.push({ id: uid(), createdAt: new Date().toISOString(), ...data });
-    save(); closeSheet(); render(); toast(tx ? 'Saved' : 'Transaction added');
+    closeSheet();
+    if(tx) mutate(T => { const x = T.transactions.find(x => x.id === id); if(x) Object.assign(x, clean(data)); }, 'Saved');
+    else { const nx = { id: uid(), createdAt: new Date().toISOString(), ...data }; mutate(T => { T.transactions.push(clean(nx)); }, 'Transaction added'); }
   };
 }
 
@@ -411,7 +531,9 @@ function renderSettle(){
     </div>`;
   document.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => paySheet(sug[+b.dataset.pay]));
   document.querySelectorAll('[data-undo]').forEach(b => b.onclick = () => {
-    if(confirm('Remove this payment record?')){ t.settlements = sets.filter(s => s.id !== b.dataset.undo); save(); render(); toast('Payment removed'); }
+    if(!confirm('Remove this payment record?')) return;
+    const sid = b.dataset.undo;
+    mutate(T => { T.settlements = (T.settlements || []).filter(s => s.id !== sid); }, 'Payment removed');
   });
   $('#manualPay').onclick = () => paySheet(null);
 }
@@ -431,14 +553,22 @@ function paySheet(s){
     const from = $('#pFrom').value, to = $('#pTo').value, amount = toC($('#pAmt').value);
     if(from === to) return toast('Pick two different people');
     if(amount <= 0) return toast('Enter an amount');
-    (t.settlements ||= []).push({ id: uid(), from, to, amount, date: new Date().toISOString().slice(0,10) });
-    save(); closeSheet(); render(); toast('Payment recorded ✓');
+    const ns = { id: uid(), from, to, amount, date: new Date().toISOString().slice(0,10) };
+    closeSheet(); mutate(T => { (T.settlements ||= []).push({ ...ns }); }, 'Payment recorded ✓');
   };
 }
 
 function renderTrip(){
   const t = trip();
   $('#app').innerHTML = `
+    <div class="card"><h2>🔗 Share with friends</h2>
+      ${t.cloud ? `
+        <p class="muted small" style="margin-top:0">Anyone with this link can see and edit this tour. Changes appear for everyone straight away.</p>
+        <input type="text" readonly id="shareUrl" value="${esc(shareLink(t))}" onclick="this.select()">
+        <button class="btn primary block" id="shareBtn2" style="margin-top:10px">Share link</button>`
+      : hasConfig() ? `<p class="muted small" style="margin:0">${cloud ? 'Uploading this tour…' : 'Could not connect to the cloud. Check your internet and reload.'}</p>`
+      : `<p class="muted small" style="margin:0">Cloud sync isn't set up on this site yet, so this tour is saved only in this browser. Follow the steps in the README to connect a free Firebase database.</p>`}
+    </div>
     <div class="card"><h2>Tour details</h2>
       <label>Tour name</label><input type="text" id="eName" value="${esc(t.name)}">
       <label>Place</label><input type="text" id="ePlace" value="${esc(t.place)}">
@@ -450,32 +580,46 @@ function renderTrip(){
     </div>
     ${dataCard()}
     <div class="card"><h2>Danger zone</h2>
-      <button class="btn danger block" id="delTrip">Delete this tour</button></div>`;
-  $('#addPerson').onclick = () => { t.people.push({ id: uid(), name: `Person ${t.people.length + 1}` }); save(); render(); };
+      ${t.cloud ? `<button class="btn block" id="forgetTrip">Remove from this device</button>
+        <p class="muted small">Hides the tour here only. You can open the share link again to get it back.</p>
+        <button class="btn danger block" id="delTrip">Delete for everyone</button>`
+      : '<button class="btn danger block" id="delTrip">Delete this tour</button>'}
+    </div>`;
+  if($('#shareBtn2')) $('#shareBtn2').onclick = shareTrip;
+  $('#addPerson').onclick = () => { const p = { id: uid(), name: `Person ${t.people.length + 1}` }; mutate(T => { T.people.push({ ...p }); }); };
   document.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => {
     const id = b.dataset.rm;
     const used = t.transactions.some(x => x.paidBy === id || x.splitAmong.includes(id)) || (t.settlements || []).some(s => s.from === id || s.to === id);
     if(used) return toast('This person is in transactions, so they can\'t be removed');
     if(t.people.length <= 1) return toast('A tour needs at least one person');
-    t.people = t.people.filter(p => p.id !== id); save(); render();
+    mutate(T => { T.people = T.people.filter(p => p.id !== id); });
   });
   $('#eSave').onclick = () => {
-    t.name = $('#eName').value.trim() || t.name; t.place = $('#ePlace').value.trim(); t.currency = $('#eCur').value || '£';
-    document.querySelectorAll('[data-pid]').forEach(i => { const p = person(t, i.dataset.pid); p.name = i.value.trim() || p.name; });
-    save(); render(); toast('Saved');
+    const name = $('#eName').value.trim(), place = $('#ePlace').value.trim(), cur = $('#eCur').value || '£', names = {};
+    document.querySelectorAll('[data-pid]').forEach(i => { if(i.value.trim()) names[i.dataset.pid] = i.value.trim(); });
+    document.activeElement && document.activeElement.blur();
+    mutate(T => { if(name) T.name = name; T.place = place; T.currency = cur; T.people.forEach(p => { if(names[p.id]) p.name = names[p.id]; }); }, 'Saved');
   };
-  $('#delTrip').onclick = () => {
-    if(confirm(`Delete "${t.name}" and all its transactions? This can't be undone.`)){
-      state.trips = state.trips.filter(x => x.id !== t.id); state.activeTripId = state.trips[0]?.id || null; save(); go('home');
-    }
-  };
+  if($('#forgetTrip')) $('#forgetTrip').onclick = () => removeTrip(false);
+  $('#delTrip').onclick = () => removeTrip(true);
   bindDataCard();
+}
+
+async function removeTrip(everyone){
+  const t = trip();
+  const msg = everyone ? `Delete "${t.name}" and all its transactions${t.cloud ? ' for everyone' : ''}? This can't be undone.` : `Remove "${t.name}" from this device?`;
+  if(!confirm(msg)) return;
+  if(t.cloud && cloud){
+    unsub(t.id);
+    if(everyone){ try{ await cloud.fs.deleteDoc(tripRef(t.id)); }catch(e){ console.error(e); subscribe(t.id); return toast('Could not delete. Check your internet.'); } }
+  }
+  state.trips = state.trips.filter(x => x.id !== t.id); state.activeTripId = state.trips[0]?.id || null; save(); go('home');
 }
 
 /* ---------- JSON export / import ---------- */
 function dataCard(first){
-  return `<div class="card"><h2>💾 Data (JSON)</h2>
-    <p class="muted small" style="margin-top:0">${first ? 'Have a backup? Import it here.' : 'Your data is saved in this browser as JSON. Export it to back up, share with friends, or commit it to your GitHub repo as <code>data/trips.json</code>.'}</p>
+  return `<div class="card"><h2>💾 Backup (JSON)</h2>
+    <p class="muted small" style="margin-top:0">${first ? 'Have a backup file? Import it here.' : 'Download all your tours as a JSON file, or restore them from one.'}</p>
     <div class="row">${first ? '' : '<button class="btn sm" id="exportBtn">⬇️ Export JSON</button>'}<button class="btn sm" id="importBtn">⬆️ Import JSON</button></div></div>`;
 }
 function bindDataCard(){
@@ -491,11 +635,12 @@ $('#importFile').onchange = async e => {
   try{
     const data = JSON.parse(await f.text());
     if(!data || !Array.isArray(data.trips)) throw 0;
-    const mode = state.trips.length ? confirm('OK = add these tours to your current ones\nCancel = replace everything') : false;
-    if(mode){ const ids = new Set(state.trips.map(t => t.id)); data.trips.forEach(t => { if(!ids.has(t.id)) state.trips.push(t); }); }
-    else state = data;
+    data.trips.forEach(t => { t.cloud = false; });   // imported tours get uploaded fresh
+    const merge = state.trips.length ? confirm('OK = add these tours to your current ones\nCancel = replace everything on this device') : false;
+    if(merge){ const ids = new Set(state.trips.map(t => t.id)); data.trips.forEach(t => { if(!ids.has(t.id)) state.trips.push(t); }); }
+    else { state = data; }
     state.activeTripId = state.activeTripId || state.trips[0]?.id || null;
-    save(); go('home'); toast('Imported ✓');
+    save(); await syncAll(); go('home'); toast('Imported ✓');
   }catch(err){ toast('That file is not a valid tracker JSON'); }
   e.target.value = '';
 };
@@ -506,13 +651,19 @@ $('#importFile').onchange = async e => {
   applyTheme(th);
   const local = loadLocal();
   if(local) state = local;
-  else {
-    // First visit: load shared data from the repo if data/trips.json exists
+  else if(!hasConfig()){
+    // Local-only mode: first visit loads the starter file from the repo if there is one
     try{ const res = await fetch('data/trips.json', { cache: 'no-store' }); if(res.ok){ const d = await res.json(); if(Array.isArray(d.trips)){ state = d; save(); } } }catch(e){}
   }
   if(!trip() && state.trips.length) state.activeTripId = state.trips[0].id;
   view = trip() ? 'expenses' : 'new';
   render();
+  if(hasConfig()){
+    setSync('loading');
+    await initCloud();
+    if(cloud){ await syncAll(); setSync('ok'); await joinFromUrl(); softRender(); }
+    else { setSync('error'); toast('Could not connect to the cloud'); }
+  } else if(new URLSearchParams(location.search).has('trip')) joinFromUrl();
 })();
 </script>
 </body>

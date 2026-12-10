@@ -1,31 +1,54 @@
 # 🧳 Travel Money Tracker
 
-A mobile-friendly website for splitting travel costs with friends. No server, no login: it's one HTML file that runs on GitHub Pages.
+A mobile-friendly website for splitting travel costs with friends. It's hosted free on GitHub Pages, and with Firebase connected, everyone on a tour sees the same data live on their own phone.
+
+**Live site:** https://prantopodder98.github.io/travel-money-tracker/
 
 ## Features
 - **Create a tour**: tour name, place, number of people and their names, plus a currency
 - **Add transactions**: name, amount, date, who paid (dropdown), and who it's split between (everyone by default)
+- **Already settled up** switch: for a cost that was paid back on the spot. It stays in the list but is left out of settle up.
 - **Expenses list**: each transaction shows who paid and what each person owes for it. At the bottom are each person's total share and total paid.
 - **Settle up page**: what each person paid, their fair share, and the fewest payments needed to make everyone even
 - **Mark paid**: records a payback without changing any transaction or totals. You can undo it.
-- **Light and dark theme** (follows your phone's setting at first)
-- **Multiple tours**
-- **JSON data**: export, import, or ship a default file with the repo
+- **Live sync and share links** (with Firebase): send the link, and everyone can view and edit the same tour
+- **Light and dark theme**, multiple tours, and JSON backup (export and import)
 
-## Put it on GitHub Pages
-1. Create a new public repository on GitHub, for example `travel-money-tracker`.
-2. Upload `index.html`, `README.md` and the `data/` folder.
-3. Go to **Settings → Pages**. Set **Source** to *Deploy from a branch*, choose branch `main` and folder `/ (root)`, then click **Save**.
-4. After a minute the site will be live at `https://<your-username>.github.io/travel-money-tracker/`.
+## How the data is stored
+| Mode | Where the data lives | Who sees it |
+|---|---|---|
+| Firebase not set up (`firebase-config.js` is `null`) | Only in your browser | Only you, on that browser |
+| Firebase set up | Your free Firebase database, with a copy saved in the browser | Anyone you send the tour's share link to |
 
-## How data storage works
-GitHub Pages only serves files. A website can't write back into your repository, so:
+When you connect Firebase, any tours already in your browser are uploaded automatically.
 
-- While you use the app, everything is saved as JSON in your **browser's storage**. It stays after you close the tab, but each phone or browser keeps its own copy.
-- **Export JSON** downloads `trips.json`. You can back it up or send it to friends, who load it with **Import JSON**.
-- If `data/trips.json` exists in the repo, a **first-time visitor** gets it as their starting data. To share a tour with your group, export it, replace `data/trips.json` in the repo with the new file, and commit.
+## Setting up Firebase (free, about 5 minutes)
+1. Go to **https://console.firebase.google.com** and sign in with a Google account.
+2. Click **Create a project**. Name it something like `travel-money-tracker`. You can turn Google Analytics off.
+3. In the left menu, open **Build → Firestore Database** and click **Create database**.
+   - Location: pick one near you, such as `europe-west2 (London)`.
+   - Choose **Start in production mode**.
+4. Open the **Rules** tab, delete what's there, paste everything from [`firestore.rules`](firestore.rules), and click **Publish**.
+5. Click the ⚙️ gear icon, then **Project settings**. Under **Your apps**, click the **`</>`** (Web) icon and give it a nickname. Leave "Firebase Hosting" unticked and click **Register app**.
+6. Copy the `firebaseConfig = { ... }` block it shows you.
+7. Open [`firebase-config.js`](firebase-config.js) in this repo, click the ✏️ pencil to edit, replace `null` with your config, and commit.
 
-The repo is public, so anyone can see what's in `data/trips.json`. Delete or empty that file if you don't want your trip shared. The included file is a demo tour.
+After about a minute, reload the site. The header will show **☁️ Synced**.
+
+### Sharing a tour
+Open a tour and tap the 🔗 button, or go to **Tour → Share link**, then send the link to your friends. Opening the link adds the tour to their phone, and from then on everyone's changes appear straight away.
+
+### Is it safe?
+- The Firebase config keys are meant to be public. They only identify your project.
+- Each tour has a long random ID. The security rules let anyone **with the link** open and edit that tour, but nobody can list or browse other tours.
+- So treat a tour link like a shared Google Doc link, and only send it to your group.
+- The free Firebase plan allows 50,000 reads and 20,000 writes per day, far more than a group of friends will use.
 
 ## How splitting works
-Every transaction is split equally between the people you tick. Amounts are calculated in pence, so rounding never loses money. Balance = paid − share. The Settle page pairs the biggest debtor with the biggest creditor until everyone is even.
+Every transaction is split equally between the people you tick. Amounts are calculated in pence, so rounding never loses money. Balance = paid − share for every transaction not marked as already settled. Recorded paybacks then reduce what's still owed. The Settle page pairs the biggest debtor with the biggest creditor until everyone is even.
+
+## Files
+- `index.html`: the whole app (HTML, CSS and JavaScript)
+- `firebase-config.js`: your Firebase settings (`null` means this device only)
+- `firestore.rules`: database security rules to paste into Firebase
+- `data/trips.json`: demo tour, loaded only when Firebase isn't set up

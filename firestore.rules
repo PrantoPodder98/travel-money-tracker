@@ -1,0 +1,23 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Each tour is one document. Its long random ID works like a password:
+    // anyone with the share link can open and edit that tour,
+    // but nobody can list or browse other tours.
+    match /trips/{tripId} {
+      allow get:    if tripId.size() >= 20;
+      allow list:   if false;
+      allow create, update: if tripId.size() >= 20
+                      && request.resource.data.name is string
+                      && request.resource.data.people is list
+                      && request.resource.data.transactions is list;
+      allow delete: if tripId.size() >= 20;
+    }
+
+    // Everything else is locked.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
