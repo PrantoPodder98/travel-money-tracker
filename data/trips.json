@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "activeTripId": "demo1",
+  "trips": [
+    {
+      "id": "demo1",
+      "name": "Highlands Weekend",
+      "place": "Isle of Skye",
+      "currency": "£",
+      "people": [
+        {
+          "id": "p1",
+          "name": "Pranto"
+        },
+        {
+          "id": "p2",
+          "name": "Faiaz"
+        },
+        {
+          "id": "p3",
+          "name": "Zisan"
+        }
+      ],
+      "transactions": [
+        {
+          "id": "t1",
+          "title": "Hotel",
+          "amount": 18000,
+          "paidBy": "p1",
+          "date": "2026-12-05",
+          "splitAmong": [
+            "p1",
+            "p2",
+            "p3"
+          ],
+          "createdAt": "2026-12-05T10:00:00Z"
+        },
+        {
+          "id": "t2",
+          "title": "Fuel",
+          "amount": 6000,
+          "paidBy": "p2",
+          "date": "2026-12-05",
+          "splitAmong": [
+            "p1",
+            "p2",
+            "p3"
+          ],
+          "createdAt": "2026-12-05T12:00:00Z"
+        },
+        {
+          "id": "t3",
+          "title": "Dinner",
+          "amount": 12000,
+          "paidBy": "p3",
+          "date": "2026-12-06",
+          "splitAmong": [
+            "p1",
+            "p2",
+            "p3"
+          ],
+          "createdAt": "2026-12-06T19:00:00Z"
+        },
+        {
+          "id": "t4",
+          "title": "Movie",
+          "amount": 5800,
+          "paidBy": "p3",
+          "date": "2026-12-06",
+          "splitAmong": [
+            "p1",
+            "p2",
+            "p3"
+          ],
+          "settled": true,
+          "createdAt": "2026-12-06T21:00:00Z"
+        }
+      ],
+      "settlements": []
+    }
+  ]
+}
