@@ -14,6 +14,13 @@ A mobile-friendly website for splitting travel costs with friends. It's hosted f
 - **Live sync and share links** (with Firebase): send the link, and everyone can view and edit the same tour
 - **Light and dark theme**, multiple tours, and JSON backup (export and import)
 
+## Install on your phone
+It installs like a normal app, with its own icon, full screen and no browser bar.
+- **Android (Chrome):** open the site, go to the **Tour** page and tap **📲 Install app**. You can also use the ⋮ menu → **Install app** / **Add to Home screen**.
+- **iPhone (Safari):** open the site, tap **Share ⬆︎** → **Add to Home Screen** → **Add**.
+
+The app opens without internet using your last saved data, and it syncs again once you're back online.
+
 ## How the data is stored
 | Mode | Where the data lives | Who sees it |
 |---|---|---|
@@ -52,3 +59,4 @@ Every transaction is split equally between the people you tick. Amounts are calc
 - `firebase-config.js`: your Firebase settings (`null` means this device only)
 - `firestore.rules`: database security rules to paste into Firebase
 - `data/trips.json`: demo tour, loaded only when Firebase isn't set up
+- `manifest.webmanifest`, `sw.js`, `icons/`: app icon and installable mobile app (PWA) support

@@ -5,7 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f1115">
 <title>Travel Money Tracker</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧳</text></svg>">
+<link rel="icon" href="icons/favicon-64.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Trip Money">
 <style>
 :root{
   --bg:#f5f6f8; --card:#ffffff; --card2:#f0f2f5; --text:#14161a; --muted:#6b7280;
@@ -107,6 +113,11 @@ nav.tabs button.on{color:var(--accent)}
   background:var(--text);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:.2s;pointer-events:none}
 .toast.show{opacity:1}
 .hide{display:none!important}
+.logo-btn{padding:0;overflow:hidden;border:none}.logo-btn img{width:100%;height:100%;display:block}
+.install{display:flex;align-items:center;gap:14px}
+.install img{width:52px;height:52px;border-radius:13px;flex:none}
+.install .t{flex:1;min-width:0}.install .t b{display:block}
+.ios-steps{margin:12px 0 0;padding-left:20px;font-size:14px}.ios-steps li{margin:4px 0}
 .errbox{background:var(--bad-bg);color:var(--bad);padding:12px 14px;border-radius:12px;font-size:14px;line-height:1.45}
 tr.settled td{opacity:.55} tr.settled td:first-child{opacity:1}
 tr.settled td:first-child b{opacity:.6}
@@ -124,7 +135,7 @@ tr.settled td:first-child b{opacity:.6}
 <body>
 <header>
   <div class="bar">
-    <button class="icon-btn" id="tripsBtn" title="All tours" aria-label="All tours">🧳</button>
+    <button class="icon-btn logo-btn" id="tripsBtn" title="All tours" aria-label="All tours"><img src="icons/icon-192.png" alt=""></button>
     <h1 id="title">Travel Money Tracker</h1>
     <button class="icon-btn hide" id="shareBtn" title="Share tour" aria-label="Share tour">🔗</button>
     <button class="icon-btn" id="themeBtn" title="Toggle theme" aria-label="Toggle theme">🌙</button>
@@ -332,6 +343,30 @@ async function shareTrip(){
   catch(e){ prompt('Copy this link and send it to your friends:', url); }
 }
 
+/* ---------- install as app ---------- */
+let installPrompt = null;
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; softRender(); });
+window.addEventListener('appinstalled', () => { installPrompt = null; toast('App installed 🎉'); softRender(); });
+if('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW', e)));
+
+function installCard(){
+  if(isStandalone()) return '';
+  const head = `<div class="install"><img src="icons/icon-192.png" alt=""><div class="t"><b>Install as an app</b>
+    <span class="muted small">Get Trip Money on your home screen. It opens full screen, like a normal app.</span></div></div>`;
+  if(installPrompt) return `<div class="card">${head}<button class="btn primary block" id="installBtn" style="margin-top:12px">📲 Install app</button></div>`;
+  if(isIOS()) return `<div class="card">${head}<ol class="ios-steps">
+      <li>Open this page in <b>Safari</b></li>
+      <li>Tap the <b>Share</b> button <span class="pill">⬆︎</span></li>
+      <li>Choose <b>Add to Home Screen</b>, then <b>Add</b></li></ol></div>`;
+  return `<div class="card">${head}<p class="muted small" style="margin:12px 0 0">In Chrome, open the <b>⋮</b> menu and tap <b>Add to Home screen</b> or <b>Install app</b>.</p></div>`;
+}
+function bindInstall(){
+  const b = $('#installBtn'); if(!b) return;
+  b.onclick = async () => { if(!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice; installPrompt = null; softRender(); };
+}
+
 /* ---------- theme ---------- */
 function applyTheme(th){
   document.documentElement.dataset.theme = th;
@@ -381,7 +416,9 @@ function renderHome(){
       <button class="btn primary block" id="newTrip" style="margin-top:8px">＋ New tour</button>
       ${cloud ? '<p class="muted small" style="margin:12px 0 0">Got a link from a friend? Just open it and the tour will appear here.</p>' : ''}
     </div>
+    ${installCard()}
     ${dataCard()}`;
+  bindInstall();
   document.querySelectorAll('[data-open]').forEach(el => el.onclick = () => { state.activeTripId = el.dataset.open; save(); go('expenses'); });
   $('#newTrip').onclick = () => go('new');
   bindDataCard();
@@ -598,6 +635,7 @@ function renderTrip(){
       <button class="btn block sm" id="addPerson">＋ Add person</button>
       <button class="btn primary block" id="eSave" style="margin-top:14px">Save changes</button>
     </div>
+    ${installCard()}
     ${dataCard()}
     <div class="card"><h2>Danger zone</h2>
       ${t.cloud ? `<button class="btn block" id="forgetTrip">Remove from this device</button>
@@ -607,6 +645,7 @@ function renderTrip(){
     </div>`;
   if($('#shareBtn2')) $('#shareBtn2').onclick = shareTrip;
   if($('#retryUp')) $('#retryUp').onclick = () => uploadTrip(trip());
+  bindInstall();
   $('#addPerson').onclick = () => { const p = { id: uid(), name: `Person ${t.people.length + 1}` }; mutate(T => { T.people.push({ ...p }); }); };
   document.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => {
     const id = b.dataset.rm;
