@@ -107,6 +107,7 @@ nav.tabs button.on{color:var(--accent)}
   background:var(--text);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:.2s;pointer-events:none}
 .toast.show{opacity:1}
 .hide{display:none!important}
+.errbox{background:var(--bad-bg);color:var(--bad);padding:12px 14px;border-radius:12px;font-size:14px;line-height:1.45}
 tr.settled td{opacity:.55} tr.settled td:first-child{opacity:1}
 tr.settled td:first-child b{opacity:.6}
 .badge-ok{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;background:var(--good-bg);color:var(--good);vertical-align:middle}
@@ -154,6 +155,8 @@ let state = { version: 1, activeTripId: null, trips: [] };
 let view = 'home';
 let cloud = null;            // { db, fs } when Firebase is connected
 let syncState = 'local';
+let cloudError = '';
+const uploading = new Set();
 const unsubs = {};
 
 function loadLocal(){ try{ const s = JSON.parse(localStorage.getItem(KEY)); if(s && Array.isArray(s.trips)) return s; }catch(e){} return null; }
@@ -235,10 +238,25 @@ function migrateId(t){
   if(state.activeTripId === old) state.activeTripId = t.id;
 }
 
+function friendlyError(e){
+  const code = (e && e.code) || '', msg = (e && e.message) || String(e);
+  if(code === 'permission-denied' || /permission/i.test(msg))
+    return 'Firebase refused the save. In Firebase → Firestore Database → Rules, paste the rules from firestore.rules and click Publish.';
+  if(code === 'not-found' || /does not exist|not found/i.test(msg))
+    return 'There is no Firestore database yet. In Firebase → Build → Firestore Database, click "Create database".';
+  if(code === 'timeout')
+    return 'Firebase did not reply. Make sure the Firestore database has been created, check your internet, then try again.';
+  return 'Firebase error: ' + (code ? code + ' – ' : '') + msg;
+}
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej({ code: 'timeout', message: 'timed out' }), ms))]);
+
 async function uploadTrip(t){
-  t.cloud = true; save(); setSync('saving');
-  try{ await cloud.fs.setDoc(tripRef(t.id), clean(t)); subscribe(t.id); setSync('ok'); }
-  catch(e){ console.error(e); t.cloud = false; save(); setSync('error'); toast('Could not save to the cloud'); softRender(); }
+  const id = t.id; uploading.add(id); softRender(); setSync('saving');
+  try{
+    await withTimeout(cloud.fs.setDoc(tripRef(id), clean({ ...t, cloud: true })), 15000);
+    t.cloud = true; cloudError = ''; save(); subscribe(id); setSync('ok');
+  }catch(e){ console.error(e); t.cloud = false; cloudError = friendlyError(e); save(); setSync('error'); toast('Could not save to the cloud'); }
+  uploading.delete(id); softRender();
 }
 
 function subscribe(id){
@@ -566,7 +584,9 @@ function renderTrip(){
         <p class="muted small" style="margin-top:0">Anyone with this link can see and edit this tour. Changes appear for everyone straight away.</p>
         <input type="text" readonly id="shareUrl" value="${esc(shareLink(t))}" onclick="this.select()">
         <button class="btn primary block" id="shareBtn2" style="margin-top:10px">Share link</button>`
-      : hasConfig() ? `<p class="muted small" style="margin:0">${cloud ? 'Uploading this tour…' : 'Could not connect to the cloud. Check your internet and reload.'}</p>`
+      : hasConfig() ? (uploading.has(t.id) ? '<p class="muted small" style="margin:0">⏳ Uploading this tour…</p>'
+        : `<div class="errbox">⚠️ ${esc(cloud ? (cloudError || 'This tour is not in the cloud yet.') : 'Could not load Firebase. Check your internet and reload the page.')}</div>
+           ${cloud ? '<button class="btn primary block" id="retryUp" style="margin-top:10px">Try again</button>' : ''}`)
       : `<p class="muted small" style="margin:0">Cloud sync isn't set up on this site yet, so this tour is saved only in this browser. Follow the steps in the README to connect a free Firebase database.</p>`}
     </div>
     <div class="card"><h2>Tour details</h2>
@@ -586,6 +606,7 @@ function renderTrip(){
       : '<button class="btn danger block" id="delTrip">Delete this tour</button>'}
     </div>`;
   if($('#shareBtn2')) $('#shareBtn2').onclick = shareTrip;
+  if($('#retryUp')) $('#retryUp').onclick = () => uploadTrip(trip());
   $('#addPerson').onclick = () => { const p = { id: uid(), name: `Person ${t.people.length + 1}` }; mutate(T => { T.people.push({ ...p }); }); };
   document.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => {
     const id = b.dataset.rm;
