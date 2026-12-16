@@ -52,7 +52,11 @@ Open a tour and tap the 🔗 button, or go to **Tour → Share link**, then send
 - The free Firebase plan allows 50,000 reads and 20,000 writes per day, far more than a group of friends will use.
 
 ## How splitting works
-Every transaction is split equally between the people you tick. Amounts are calculated in pence, so rounding never loses money. Balance = paid − share for every transaction not marked as already settled. Recorded paybacks then reduce what's still owed. The Settle page pairs the biggest debtor with the biggest creditor until everyone is even.
+Every transaction is split equally between the people you tick. Amounts are calculated in pence, so rounding never loses money. Balance = paid − share for every transaction not marked as already settled. Recorded paybacks then reduce what's still owed. The Settle up page has two ways to show who pays whom (the choice is saved with the tour):
+- **Fewest payments:** debts are combined, so the biggest debtor pays the biggest creditor until everyone is even.
+- **Pay directly:** each person pays back exactly what they owe each other person.
+
+Both leave everyone with exactly the same amount.
 
 ## Files
 - `index.html`: the whole app (HTML, CSS and JavaScript)

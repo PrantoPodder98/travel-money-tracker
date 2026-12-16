@@ -113,6 +113,9 @@ nav.tabs button.on{color:var(--accent)}
   background:var(--text);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:.2s;pointer-events:none}
 .toast.show{opacity:1}
 .hide{display:none!important}
+.seg{display:flex;background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:3px;gap:3px}
+.seg button{flex:1;border:none;background:none;padding:9px 6px;border-radius:9px;font-size:13px;font-weight:600;color:var(--muted);cursor:pointer}
+.seg button.on{background:var(--card);color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.12)}
 .logo-btn{padding:0;overflow:hidden;border:none}.logo-btn img{width:100%;height:100%;display:block}
 .install{display:flex;align-items:center;gap:14px}
 .install img{width:52px;height:52px;border-radius:13px;flex:none}
@@ -225,6 +228,25 @@ function suggest(r){
     if(debt[i].v === 0) i++; if(cred[j].v === 0) j++;
   }
   return out;
+}
+
+// Pay each person directly: work out what every pair owes each other,
+// from unsettled transactions and recorded paybacks, without routing money through anyone else.
+function suggestDirect(t){
+  const ids = t.people.map(p => p.id), owe = {};            // owe[a][b] = a owes b
+  ids.forEach(a => { owe[a] = {}; ids.forEach(b => owe[a][b] = 0); });
+  (t.transactions || []).forEach(tx => {
+    if(tx.settled || !owe[tx.paidBy]) return;
+    const sh = shares(tx);
+    for(const id in sh) if(id !== tx.paidBy && owe[id]) owe[id][tx.paidBy] += sh[id];
+  });
+  (t.settlements || []).forEach(s => { if(owe[s.from] && owe[s.to]) owe[s.from][s.to] -= s.amount; });
+  const out = [];
+  for(let i = 0; i < ids.length; i++) for(let j = i + 1; j < ids.length; j++){
+    const a = ids[i], b = ids[j], n = owe[a][b] - owe[b][a];
+    if(n > 0) out.push({ from: a, to: b, amount: n }); else if(n < 0) out.push({ from: b, to: a, amount: -n });
+  }
+  return out.sort((x, y) => y.amount - x.amount);
 }
 
 /* ---------- cloud sync (Firebase Firestore) ---------- */
@@ -550,7 +572,8 @@ function txSheet(id){
 }
 
 function renderSettle(){
-  const t = trip(), { r, total, settledTotal, settledCount } = calc(t), sug = suggest(r), sets = t.settlements || [];
+  const t = trip(), { r, total, settledTotal, settledCount } = calc(t), sets = t.settlements || [];
+  const direct = t.settleMode === 'direct', sug = direct ? suggestDirect(t) : suggest(r);
   $('#app').innerHTML = `
     <div class="stats" style="grid-template-columns:1fr 1fr">
       <div class="stat"><span class="muted small">Total trip spend</span><b>${fmt(total)}</b></div>
@@ -567,6 +590,13 @@ function renderSettle(){
         </div>`; }).join('')}
     </div>
     <div class="card"><h2>💸 Who pays whom</h2>
+      <div class="seg" role="tablist">
+        <button data-mode="simplify" class="${direct ? '' : 'on'}">Fewest payments</button>
+        <button data-mode="direct" class="${direct ? 'on' : ''}">Pay directly</button>
+      </div>
+      <p class="muted small" style="margin:8px 0 4px">${direct
+        ? 'Everyone pays back exactly what they owe each person.'
+        : 'Debts are combined so the group needs as few payments as possible. Everyone ends up with the same amount either way.'}</p>
       ${!t.transactions.length ? '<div class="empty">Add some transactions first.</div>' :
         !sug.length ? '<div class="done-msg">🎉 All settled up!</div>' :
         sug.map((s, i) => `
@@ -591,6 +621,10 @@ function renderSettle(){
     mutate(T => { T.settlements = (T.settlements || []).filter(s => s.id !== sid); }, 'Payment removed');
   });
   $('#manualPay').onclick = () => paySheet(null);
+  document.querySelectorAll('.seg [data-mode]').forEach(b => b.onclick = () => {
+    const m = b.dataset.mode; if((t.settleMode || 'simplify') === m) return;
+    mutate(T => { T.settleMode = m; });
+  });
 }
 
 function paySheet(s){
